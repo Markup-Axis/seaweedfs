@@ -1,0 +1,166 @@
+version: '3.9'
+
+services:
+  # SeaweedFS Master Server
+  seaweedfs-master:
+    image: chrislusf/seaweedfs:latest
+    container_name: seaweedfs-master
+    ports:
+      - "9333:9333"   # HTTP port
+      - "19333:19333" # gRPC port
+      - "9324:9324"   # Metrics port
+    command: >
+      master
+      -ip=seaweedfs-master
+      -ip.bind=${WEED_IP_BIND:-0.0.0.0}
+      -metricsPort=9324
+      -defaultReplication=${WEED_DEFAULT_REPLICATION:-001}
+    volumes:
+      - master-data:${WEED_DATA_DIR:-/data}
+    environment:
+      - WEED_DEBUG=${WEED_DEBUG:-0}
+    restart: unless-stopped
+    networks:
+      - seaweedfs-network
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9333/cluster/status"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+
+  # SeaweedFS Volume Server
+  seaweedfs-volume:
+    image: chrislusf/seaweedfs:latest
+    container_name: seaweedfs-volume
+    ports:
+      - "8080:8080"   # HTTP port
+      - "18080:18080" # gRPC port
+      - "9325:9325"   # Metrics port
+    command: >
+      volume
+      -ip=seaweedfs-volume
+      -master="seaweedfs-master:9333"
+      -ip.bind=${WEED_IP_BIND:-0.0.0.0}
+      -port=8080
+      -metricsPort=9325
+      -max=${WEED_VOLUME_MAX:-100}
+    volumes:
+      - volume-data:${WEED_DATA_DIR:-/data}
+    environment:
+      - WEED_DEBUG=${WEED_DEBUG:-0}
+    depends_on:
+      seaweedfs-master:
+        condition: service_healthy
+    restart: unless-stopped
+    networks:
+      - seaweedfs-network
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/status"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+
+  # SeaweedFS Filer Server
+  seaweedfs-filer:
+    image: chrislusf/seaweedfs:latest
+    container_name: seaweedfs-filer
+    ports:
+      - "8888:8888"   # HTTP port
+      - "18888:18888" # gRPC port
+      - "9326:9326"   # Metrics port
+    command: >
+      filer
+      -ip=seaweedfs-filer
+      -master="seaweedfs-master:9333"
+      -ip.bind=${WEED_IP_BIND:-0.0.0.0}
+      -metricsPort=9326
+    volumes:
+      - filer-data:${WEED_DATA_DIR:-/data}
+      - ./docker/filer.toml:/etc/seaweedfs/filer.toml:ro
+    environment:
+      - WEED_DEBUG=${WEED_DEBUG:-0}
+    depends_on:
+      seaweedfs-master:
+        condition: service_healthy
+      seaweedfs-volume:
+        condition: service_healthy
+    restart: unless-stopped
+    networks:
+      - seaweedfs-network
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8888/"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+
+  # SeaweedFS S3 Gateway
+  seaweedfs-s3:
+    image: chrislusf/seaweedfs:latest
+    container_name: seaweedfs-s3
+    ports:
+      - "8333:8333"   # S3 API port
+      - "9327:9327"   # Metrics port
+    command: >
+      s3
+      -filer="seaweedfs-filer:8888"
+      -ip.bind=${WEED_IP_BIND:-0.0.0.0}
+      -metricsPort=9327
+      -config=/etc/seaweedfs/s3.json
+    volumes:
+      - ./docker/compose/s3.json:/etc/seaweedfs/s3.json:ro
+    depends_on:
+      seaweedfs-filer:
+        condition: service_healthy
+    restart: unless-stopped
+    networks:
+      - seaweedfs-network
+    environment:
+      - WEED_S3_DEFAULT_FOLDER_BEHAVIOR=${WEED_S3_DEFAULT_FOLDER_BEHAVIOR:-FolderOnList}
+      - WEED_DEBUG=${WEED_DEBUG:-0}
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8333/"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+
+  # SeaweedFS WebDAV Gateway
+  seaweedfs-webdav:
+    image: chrislusf/seaweedfs:latest
+    container_name: seaweedfs-webdav
+    ports:
+      - "7333:7333"   # WebDAV port
+    command: >
+      webdav
+      -filer="seaweedfs-filer:8888"
+      -ip.bind=${WEED_IP_BIND:-0.0.0.0}
+    environment:
+      - WEED_DEBUG=${WEED_DEBUG:-0}
+    depends_on:
+      seaweedfs-filer:
+        condition: service_healthy
+    restart: unless-stopped
+    networks:
+      - seaweedfs-network
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:7333/"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+
+volumes:
+  master-data:
+    driver: local
+  volume-data:
+    driver: local
+  filer-data:
+    driver: local
+
+networks:
+  seaweedfs-network:
+    driver: bridge
+    name: seaweedfs-network
